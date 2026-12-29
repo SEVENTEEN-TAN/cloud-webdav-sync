@@ -46,6 +46,19 @@ const MAX_HISTORY_LIMIT = 200;
 const LOCK_CONSISTENCY_POLLS = 20;
 const LOCK_CONSISTENCY_DELAY_MS = 250;
 
+export async function waitForHeadLockRemoval(
+  remote: Pick<RepositoryRemote, "head">,
+  sleep: (milliseconds: number) => Promise<void>,
+): Promise<boolean> {
+  for (const delay of [0, 500, 1_000, 2_000, 4_000]) {
+    if (delay) await sleep(delay);
+    const response = await remote.head(HEAD_LOCK_PATH);
+    if (response.status === 404) return true;
+    assertSuccessful(response.status, "confirm repository HEAD lock removal");
+  }
+  return false;
+}
+
 export class ContentAddressedRepository {
   private metadata: RepositoryMetadata | null = null;
   private readonly headUpdateStrategy: "etag" | "mkcol-lock" | "move-lock";
@@ -109,6 +122,26 @@ export class ContentAddressedRepository {
     return metadata;
   }
 
+  async hasExpiredMoveLock(): Promise<boolean> {
+    if (this.headUpdateStrategy !== "move-lock") return false;
+    const response = await this.remote.get(HEAD_LOCK_PATH);
+    if (response.status === 404) return false;
+    assertSuccessful(response.status, "check repository HEAD lock");
+    const lease = parseHeadLease(response.text);
+    return lease !== null && lease.expiresAt <= this.now().getTime();
+  }
+
+  private async readUploadedObject(path: string, kind: string) {
+    let response = await this.remote.get(path);
+    for (const delay of [500, 1_000, 2_000, 4_000, 8_000]) {
+      if (response.status !== 404) break;
+      await this.sleep(delay);
+      response = await this.remote.get(path);
+    }
+    assertSuccessful(response.status, `verify uploaded ${kind}`);
+    return response;
+  }
+
   async writeBlob(data: ArrayBuffer): Promise<string> {
     const hash = await sha256Hex(data);
     await this.ensureCollection(`objects/sha256/${hash.slice(0, 2)}`);
@@ -120,7 +153,7 @@ export class ContentAddressedRepository {
     if (response.status === 412) await this.readBlob(hash);
     else {
       assertSuccessful(response.status, "write blob");
-      if (!this.conditionalCreate) await this.readBlob(hash);
+      if (!this.conditionalCreate) await this.readBlob(hash, true);
     }
     return hash;
   }
@@ -164,7 +197,7 @@ export class ContentAddressedRepository {
     else {
       assertSuccessful(response.status, "write blob pack");
       if (this.conditionalCreate) this.packCache.set(path, Promise.resolve(packBuffer.slice(0)));
-      else await this.readAndVerifyPack(path, packHash);
+      else await this.readAndVerifyPack(path, packHash, true);
     }
 
     const entries = new Map<string, RepositoryFileEntry>();
@@ -180,8 +213,9 @@ export class ContentAddressedRepository {
     return entries;
   }
 
-  async readBlob(hash: string): Promise<ArrayBuffer> {
-    const response = await this.remote.get(blobPath(hash));
+  async readBlob(hash: string, uploaded = false): Promise<ArrayBuffer> {
+    const path = blobPath(hash);
+    const response = uploaded ? await this.readUploadedObject(path, "blob") : await this.remote.get(path);
     assertSuccessful(response.status, "read blob");
     if (await sha256Hex(response.arrayBuffer) !== hash) {
       throw new Error(`Blob ${hash} failed SHA-256 verification.`);
@@ -213,12 +247,13 @@ export class ContentAddressedRepository {
     if (response.status === 412) await this.readCommit(commit.commitId);
     else {
       assertSuccessful(response.status, "write commit");
-      if (!this.conditionalCreate) await this.readCommit(commit.commitId);
+      if (!this.conditionalCreate) await this.readCommit(commit.commitId, true);
     }
   }
 
-  async readCommit(commitId: string): Promise<StoredCommit> {
-    const response = await this.remote.get(commitPath(commitId));
+  async readCommit(commitId: string, uploaded = false): Promise<StoredCommit> {
+    const path = commitPath(commitId);
+    const response = uploaded ? await this.readUploadedObject(path, "commit") : await this.remote.get(path);
     assertSuccessful(response.status, "read commit");
     const commit = JSON.parse(response.text) as StoredCommit;
     validateStoredCommitShape(commit, commitId, this.metadata?.repositoryId);
@@ -599,6 +634,13 @@ export class ContentAddressedRepository {
   }
 
   private async initializeWithHeadLease(now: Date): Promise<RepositoryMetadata> {
+    // Existing repositories need no initialization writes. Only creation requires the lease.
+    const existing = await this.tryReadMetadata();
+    if (existing && isSuccessful((await this.remote.head(HEAD_PATH)).status)) {
+      this.metadata = existing;
+      return existing;
+    }
+
     const lease = await this.acquireHeadLease();
     if (!lease) {
       const metadata = await this.tryReadMetadata();
@@ -667,10 +709,11 @@ export class ContentAddressedRepository {
     return metadata;
   }
 
-  private async readAndVerifyPack(path: string, expectedHash: string): Promise<ArrayBuffer> {
+  private async readAndVerifyPack(path: string, expectedHash: string, uploaded = false): Promise<ArrayBuffer> {
     const cached = this.packCache.get(path);
-    if (cached) return cached;
-    const pack = this.remote.get(path).then(async (response) => {
+    if (cached && !uploaded) return cached;
+    const read = uploaded ? this.readUploadedObject(path, "blob pack") : this.remote.get(path);
+    const pack = read.then(async (response) => {
       assertSuccessful(response.status, "read blob pack");
       if (await sha256Hex(response.arrayBuffer) !== expectedHash) {
         throw new Error(`Blob pack ${expectedHash} failed SHA-256 verification.`);

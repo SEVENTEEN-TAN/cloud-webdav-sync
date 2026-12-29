@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { canonicalJson } from "../../src/repository/canonical-json";
 import { createStoredCommit } from "../../src/repository/commit";
-import { ContentAddressedRepository } from "../../src/repository/repository";
+import { ContentAddressedRepository, waitForHeadLockRemoval } from "../../src/repository/repository";
 import { sha256Hex } from "../../src/repository/hash";
 import {
   blobPath,
@@ -234,6 +234,65 @@ function response(
 function copyBody(body: string | ArrayBuffer): string | ArrayBuffer {
   return typeof body === "string" ? body : body.slice(0);
 }
+
+test("confirms manual lock removal despite stale HEAD without deleting a replacement lock", async () => {
+  const remote = new MemoryRemote();
+  remote.seed(HEAD_LOCK_PATH, "visible");
+  const delays: number[] = [];
+  assert.equal(await waitForHeadLockRemoval(remote, async (ms) => {
+    delays.push(ms);
+    if (delays.length === 2) await remote.remove(HEAD_LOCK_PATH);
+  }), true);
+  assert.deepEqual(delays, [500, 1000]);
+  remote.seed(HEAD_LOCK_PATH, "replacement");
+  assert.equal(await waitForHeadLockRemoval(remote, async () => undefined), false);
+  assert.equal((await remote.get(HEAD_LOCK_PATH)).text, "replacement");
+  remote.head = async () => response(403);
+  await assert.rejects(waitForHeadLockRemoval(remote, async () => undefined), /403/);
+});
+
+test("retries only GET for temporarily invisible uploads, including packs and commits", async () => {
+  const remote = new MemoryRemote();
+  const delays: number[] = [];
+  const repository = new ContentAddressedRepository(remote, {
+    conditionalCreate: false,
+    sleep: async (ms) => { delays.push(ms); },
+  });
+  const metadata = await repository.initialize();
+  const pending = new Set<string>();
+  const put = remote.put.bind(remote);
+  const get = remote.get.bind(remote);
+  let writes = 0;
+  remote.put = async (path, body, headers) => {
+    writes++;
+    pending.add(path);
+    return put(path, body, headers);
+  };
+  remote.get = async (path) => pending.delete(path) ? response(404) : get(path);
+  const data = new TextEncoder().encode("abc").buffer;
+  const expectedHash = await repository.writeBlob(data);
+  const entries = await repository.writeBlobPack([{ id: "a", data, expectedHash, size: 3, kind: "text" }]);
+  await repository.writeCommit(await createStoredCommit({
+    formatVersion: 1, repositoryId: metadata.repositoryId, parents: [], deviceId: "test",
+    createdAt: "2026-07-15T00:00:00.000Z", files: Object.fromEntries(entries),
+  }));
+  assert.equal(writes, 3);
+  assert.deepEqual(delays, [500, 500, 500]);
+});
+
+test("bounds post-upload 404 waits but reports missing historical blobs immediately", async () => {
+  const remote = new MemoryRemote();
+  const delays: number[] = [];
+  const repository = new ContentAddressedRepository(remote, {
+    conditionalCreate: false,
+    sleep: async (ms) => { delays.push(ms); },
+  });
+  remote.get = async () => response(404);
+  await assert.rejects(repository.readBlob("a".repeat(64)), /read blob.*404/);
+  assert.equal(delays.length, 0);
+  await assert.rejects(repository.writeBlob(new ArrayBuffer(1)), /uploaded blob.*404/);
+  assert.deepEqual(delays, [500, 1000, 2000, 4000, 8000]);
+});
 
 test("canonical JSON is independent of object insertion order", () => {
   assert.equal(canonicalJson({ b: 2, a: { d: 4, c: 3 } }), canonicalJson({ a: { c: 3, d: 4 }, b: 2 }));

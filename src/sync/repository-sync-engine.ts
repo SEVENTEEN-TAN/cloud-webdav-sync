@@ -363,6 +363,7 @@ export class RepositorySyncEngine {
     if (!options.force && isMassDelete(baseline, tree)) {
       return { status: "conflict", state, reason: "mass-delete" };
     }
+    if (await this.repository.hasExpiredMoveLock()) throw new Error(t("plugin.error.expiredMoveLock"));
     await this.uploadChangedBlobs(tree, baseline, new Map());
     const commit = await this.createCommit(repositoryId, state.deviceId, parents, tree);
     this.reportProgress({ phase: "uploading", completed: 0, total: 1, message: t("plugin.progress.uploadCommit") });
@@ -476,6 +477,7 @@ export class RepositorySyncEngine {
       return { status: "conflict", state, reason: "mass-delete", plan };
     }
 
+    if (await this.repository.hasExpiredMoveLock()) throw new Error(t("plugin.error.expiredMoveLock"));
     await this.uploadChangedBlobs(localTree, base.files, new Map());
     const localCommit = await this.createCommit(repositoryId, state.deviceId, [base.commitId], localTree);
     this.reportProgress({ phase: "uploading", completed: 0, total: 1, message: t("plugin.progress.uploadLocalCommit") });

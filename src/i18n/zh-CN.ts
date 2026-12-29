@@ -307,6 +307,8 @@ export const zhCN = {
   "plugin.error.connectionIncomplete": "WebDAV 连接设置不完整。",
   "plugin.error.probeFailed": "WebDAV 能力检测失败。",
   "plugin.error.realSyncRequirements": "真实同步需要安全的条件创建能力，以及经过验证的 HEAD 更新策略。",
+  "plugin.error.expiredMoveLock": "按本机时间判断，远程同步锁已过期，已停止上传。请先停止所有设备的同步，再到同步中心手动清除远程锁。",
+  "plugin.error.lockStillVisible": "删除后仍能看到远程锁。请稍后检查所有设备是否已停止同步，不要连续清锁。",
   "plugin.error.headChurn": "远程 HEAD 或同步锁连续发生变化。请确认其他设备已停止同步；如确认没有其他设备正在同步，可在同步中心清除远程同步锁后重试。",
   "plugin.error.conflict": "同步冲突：{reason}。",
   "plugin.error.forceRequiresRealSync": "强制恢复需要先在设置中启用实际同步。",

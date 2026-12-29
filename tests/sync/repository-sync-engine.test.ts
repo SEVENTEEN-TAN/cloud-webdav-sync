@@ -197,6 +197,23 @@ const initialState = (deviceId: string): SyncSessionState => ({
 });
 const fixedNow = () => new Date("2026-07-15T00:00:00.000Z");
 
+test("an expired MOVE lock blocks uploads without blocking pulls or deleting the lock", async () => {
+  const remote = new MemoryRemote();
+  const repository = new ContentAddressedRepository(remote, { headUpdateStrategy: "move-lock", now: fixedNow });
+  const workspace = new MemoryWorkspace({ "note.md": "base" });
+  const engine = new RepositorySyncEngine(repository, workspace);
+  const first = await engine.sync(initialState("first"));
+  const lock = JSON.stringify({ formatVersion: 1, ownerId: "other", expiresAt: fixedNow().getTime() - 1000 });
+  await remote.put("refs/head.lock", lock);
+  const version = remote.version;
+  const second = new RepositorySyncEngine(repository, new MemoryWorkspace());
+  assert.equal((await second.sync(initialState("second"))).status, "pulled");
+  workspace.setText("note.md", "changed");
+  await assert.rejects(engine.sync(first.state), /expired|过期/);
+  assert.equal(remote.version, version);
+  assert.equal((await remote.get("refs/head.lock")).text, lock);
+});
+
 test("pushes the first vault and pulls it into an empty second device", async () => {
   const remote = new MemoryRemote();
   const firstWorkspace = new MemoryWorkspace({ "note.md": "hello" });

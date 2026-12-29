@@ -42,7 +42,7 @@ import {
   type HeadUpdateStrategy,
   type WebDavCapabilities,
 } from "./webdav";
-import { ContentAddressedRepository, HEAD_LOCK_PATH, type CommitHistoryEntry } from "./repository";
+import { ContentAddressedRepository, HEAD_LOCK_PATH, waitForHeadLockRemoval, type CommitHistoryEntry } from "./repository";
 import { ObsidianWorkspace } from "./vault";
 
 interface PendingConflict {
@@ -216,6 +216,9 @@ export default class WebDavSyncPlugin extends Plugin implements SettingsControll
     const response = await client.remove(HEAD_LOCK_PATH);
     if (![200, 204, 404].includes(response.status)) {
       throw new Error(t("plugin.error.clearLockStatus", { status: response.status }));
+    }
+    if (!(await waitForHeadLockRemoval(client, sleep))) {
+      throw new Error(t("plugin.error.lockStillVisible"));
     }
   }
 

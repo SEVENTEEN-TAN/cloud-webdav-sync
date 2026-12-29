@@ -309,6 +309,8 @@ export const en: MessageCatalog = {
   "plugin.error.connectionIncomplete": "WebDAV connection settings are incomplete.",
   "plugin.error.probeFailed": "WebDAV capability probing failed.",
   "plugin.error.realSyncRequirements": "Real synchronization requires safe conditional-create capability and a verified HEAD update strategy.",
+  "plugin.error.expiredMoveLock": "The remote sync lock appears expired according to this device's clock. Upload stopped. Only clear the lock in Sync Center after stopping sync on all devices.",
+  "plugin.error.lockStillVisible": "The remote lock is still visible after deletion. Wait and check that all devices have stopped syncing. Do not repeat the deletion automatically.",
   "plugin.error.headChurn": "The remote HEAD or sync lock keeps changing. Confirm other devices have stopped syncing; if none is syncing, clear the remote sync lock in the sync center and retry.",
   "plugin.error.conflict": "Sync conflict: {reason}.",
   "plugin.error.forceRequiresRealSync": "Enable real synchronization in settings before force recovery.",
